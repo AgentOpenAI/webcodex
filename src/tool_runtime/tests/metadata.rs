@@ -136,6 +136,7 @@ fn shared_key_auth(hash: &str) -> crate::auth::AuthContext {
         allowed_client_id: None,
         shared_key_hash: Some(hash.to_string()),
         project_grant_id: None,
+        project_root_scopes: Vec::new(),
     }
 }
 
@@ -158,6 +159,7 @@ fn open_auth() -> crate::auth::AuthContext {
         allowed_client_id: None,
         shared_key_hash: None,
         project_grant_id: None,
+        project_root_scopes: Vec::new(),
     }
 }
 
@@ -174,6 +176,7 @@ fn bootstrap_auth() -> crate::auth::AuthContext {
         allowed_client_id: None,
         shared_key_hash: None,
         project_grant_id: None,
+        project_root_scopes: Vec::new(),
     }
 }
 
@@ -2255,17 +2258,13 @@ async fn runtime_status_with_no_projects_returns_configured_false() {
     assert_eq!(out["authority"]["mode"], "trusted_agent");
     assert_eq!(out["authority"]["human_approval_required"], false);
     let session_store = &out["session_store"];
-    assert_eq!(
-        session_store["max_sessions"],
-        session_store["hot_session_capacity_target"]
-    );
-    assert_eq!(session_store["retained_sessions"], 0);
-    assert_eq!(session_store["active_sessions"], 0);
-    assert_eq!(session_store["closed_sessions"], 0);
-    assert_eq!(session_store["hot_sessions"], 0);
-    assert_eq!(session_store["cold_sessions"], 0);
-    assert_eq!(session_store["historical_session_retention_limit"], 100);
-    assert_eq!(session_store["capacity_evictions"], 0);
+    assert!(session_store.get("max_sessions").is_none());
+    assert!(session_store
+        .get("historical_session_retention_limit")
+        .is_none());
+    assert!(session_store.get("max_messages_per_session").is_none());
+    assert!(session_store.get("capacity_evictions").is_none());
+    assert_eq!(session_store["recent_event_limit"], 2000);
     assert_eq!(session_store["retention_tombstones"], 0);
 
     assert_eq!(out["projects"]["mode"], "runner_registered");
@@ -2437,12 +2436,11 @@ async fn runtime_status_preserves_allowlisted_effective_config_across_projection
         .expect("effective MCP Host policy");
     assert_eq!(
         mcp_host.len(),
-        5,
+        4,
         "effective MCP Host facts must stay allowlisted"
     );
     assert_eq!(mcp_host["profile"], "direct");
     assert_eq!(mcp_host["host_budget_secs"], 60);
-    assert_eq!(mcp_host["initial_job_handoff_secs"], 10);
     assert_eq!(mcp_host["max_sync_wait_secs"], 55);
     assert_eq!(mcp_host["continuation_wait_secs"], 55);
 
@@ -2497,7 +2495,6 @@ async fn runtime_status_reports_effective_mcp_host_budget_override() {
     let mcp_host = &result.output["effective_config"]["mcp_host"];
     assert_eq!(mcp_host["profile"], "host_code_mode");
     assert_eq!(mcp_host["host_budget_secs"], 9);
-    assert_eq!(mcp_host["initial_job_handoff_secs"], 4);
     assert_eq!(mcp_host["max_sync_wait_secs"], 4);
     assert_eq!(mcp_host["continuation_wait_secs"], 4);
 }
@@ -2522,7 +2519,6 @@ async fn runtime_status_reports_deployment_timing_overrides_without_exposing_sou
     assert_eq!(host["host_budget_secs"], 55);
     assert_eq!(host["max_sync_wait_secs"], 8);
     assert_eq!(host["continuation_wait_secs"], 12);
-    assert_eq!(host["initial_job_handoff_secs"], 5);
     assert!(host.get("timing_overrides").is_none());
     assert!(result
         .output
@@ -2539,11 +2535,13 @@ async fn runtime_status_reports_effective_mcp_compact_schema_policy() {
     let runtime_false = {
         let mut env = crate::test_support::TestEnvGuard::new();
         env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "false");
+        env.set("WEBCODEX_TOKEN", "test-bootstrap");
         runtime_with_info(RuntimeInfo::from_env())
     };
     let runtime_true = {
         let mut env = crate::test_support::TestEnvGuard::new();
         env.set("WEBCODEX_MCP_COMPACT_SCHEMAS", "true");
+        env.set("WEBCODEX_TOKEN", "test-bootstrap");
         runtime_with_info(RuntimeInfo::from_env())
     };
     // Both guards are dropped now; the snapshots outlive the env mutations.

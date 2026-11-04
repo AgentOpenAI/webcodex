@@ -198,6 +198,7 @@ async fn register_plugin_runner_with_status(
         .register(crate::test_support::current_runner_registration(
             RunnerRegisterRequest {
                 computer_session_availability: None,
+                computer_control_epoch: None,
                 client_id: client_id.to_string(),
                 runner_instance_id: runner_instance_id.to_string(),
                 runner_protocol_generation: crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
@@ -230,6 +231,7 @@ async fn register_non_plugin_runner_for_owner(
         .register(crate::test_support::current_runner_registration(
             RunnerRegisterRequest {
                 computer_session_availability: None,
+                computer_control_epoch: None,
                 client_id: client_id.to_string(),
                 runner_instance_id: runner_instance_id.to_string(),
                 runner_protocol_generation: crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
@@ -2114,7 +2116,10 @@ async fn tool_manifest_returns_sparse_static_plugin_tool_contract_without_runner
         .iter()
         .find(|tool| tool["name"] == crate::plugin_gateway::PLUGIN_TOOL_NAME)
         .expect("plugin_tool after Runner registration");
-    assert_eq!(gateway["inputSchema"], output["input_schema"]);
+    assert_eq!(
+        super::cli::business_schema_with_collaboration_checked(&gateway["inputSchema"]),
+        output["input_schema"]
+    );
     assert!(!listed["result"]["tools"]
         .as_array()
         .unwrap()

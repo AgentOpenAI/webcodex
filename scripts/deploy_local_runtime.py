@@ -62,15 +62,25 @@ def systemd(user, *args, runner=False):
     run(prefix + ["systemctl"] + (["--user"] if runner else []) + list(args), capture_output=True)
 
 
-def services(user, action):
+def tunnel_active():
+    result = subprocess.run(["systemctl", "is-active", "--quiet", "webcodex-openai-tunnel.service"],
+                            stdin=subprocess.DEVNULL, capture_output=True)
+    if result.returncode not in (0, 3, 4):
+        raise RuntimeError("无法确定 Tunnel 服务状态")
+    return result.returncode == 0
+
+
+def services(user, action, tunnel):
     if action == "stop":
-        systemd(user, "stop", "webcodex-openai-tunnel.service")
+        if tunnel:
+            systemd(user, "stop", "webcodex-openai-tunnel.service")
         systemd(user, "stop", "webcodex-runner.service", runner=True)
         systemd(user, "stop", "webcodex.service", "webcodex.socket")
     else:
         systemd(user, "start", "webcodex.socket", "webcodex.service")
         systemd(user, "start", "webcodex-runner.service", runner=True)
-        systemd(user, "start", "webcodex-openai-tunnel.service")
+        if tunnel:
+            systemd(user, "start", "webcodex-openai-tunnel.service")
 
 
 def build_info(directory):
@@ -84,6 +94,40 @@ def build_info(directory):
 def hash_file(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def recognized_backup(backup):
+    if (backup / MARKER).is_file():
+        return True
+    # Earlier local deployments used this manifest and directory layout.
+    # Never replace an unrecognized directory, even after taking a new snapshot.
+    try:
+        manifest = json.loads((backup / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return (manifest.get("kind") == "previous-local-runtime-and-configuration"
+            and manifest.get("db") == "SQLite backup API"
+            and isinstance(manifest.get("source_commit"), str)
+            and len(manifest["source_commit"]) == 40
+            and all(c in "0123456789abcdef" for c in manifest["source_commit"])
+            and all((backup / "binaries" / name).is_file() for name in NAMES)
+            and (backup / "server-state" / "webcodex.db").is_file()
+            and (backup / "etc-webcodex" / "webcodex.env").is_file()
+            and (backup / "runner-config").is_dir()
+            and (backup / "units").is_dir())
+
+
+def preserve_legacy_files(backup, destination):
+    # Keep historical configuration and any unrecognized files. The old
+    # programs and database are superseded by the newly completed snapshot.
+    def excluded(directory, names):
+        path = Path(directory)
+        if path == backup / "binaries":
+            return [name for name in names if name in NAMES]
+        if path == backup / "server-state":
+            return [name for name in names if name == "webcodex.db"]
+        return []
+    shutil.copytree(backup, destination, symlinks=True, ignore=excluded)
 
 
 def healthy_candidate(observed, commit, client_id):
@@ -188,12 +232,9 @@ def migrate(data, values, candidate, bridge, previous_version, private):
 
 
 def configure(values, runner_config, workspace):
-    # This is an explicit operator opt-in for the existing loopback Tunnel credential.
     if values["WEBCODEX_ADDR"] != "127.0.0.1:18080":
         raise RuntimeError("只允许已核对的本机回环地址")
     lines = SERVER_ENV.read_text().splitlines()
-    key = "WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT"
-    lines = [line for line in lines if not line.startswith(key + "=")]
     # Explicit local operator deployment; the worker script is embedded in the binary.
     # No credentials or image file paths are passed to the child processor.
     preview = {
@@ -203,7 +244,7 @@ def configure(values, runner_config, workspace):
     if not all(Path(value).is_file() for value in preview.values()):
         raise RuntimeError("本机 Sharp/Node 不可用，拒绝启用大图预览")
     lines = [line for line in lines if not any(line.startswith(name + "=") for name in preview)]
-    SERVER_ENV.write_text("\n".join(lines) + f"\n{key}=true\n" + "".join(f"{name}={value}\n" for name,value in preview.items()))
+    SERVER_ENV.write_text("\n".join(lines) + "\n" + "".join(f"{name}={value}\n" for name,value in preview.items()))
     SERVER_ENV.chmod(0o600)
     config = tomllib.loads(runner_config.read_text())
     providers = config.get("mcp", {}).get("providers", [])
@@ -224,10 +265,10 @@ def replace_binary(source, destination):
     temporary.replace(destination)
 
 
-def restore(backup, user, data, runner_config):
+def restore(backup, user, data, runner_config, tunnel):
     if not (backup / MARKER).is_file():
         raise RuntimeError("不是本工具生成的回滚点")
-    services(user, "stop")
+    services(user, "stop", tunnel)
     for name in NAMES:
         replace_binary(backup / "bin" / name, INSTALLED / name)
     shutil.rmtree(data)
@@ -239,7 +280,7 @@ def restore(backup, user, data, runner_config):
     for root, dirs, files in os.walk(runner_config.parent):
         for path in [Path(root)] + [Path(root) / name for name in dirs + files]:
             os.chown(path, account.pw_uid, account.pw_gid, follow_symlinks=False)
-    services(user, "start")
+    services(user, "start", tunnel)
     print("已恢复唯一上一版程序、配置和数据", flush=True)
 
 
@@ -260,8 +301,9 @@ def main():
     if data != DATA or args.runner_config.is_symlink():
         raise RuntimeError("部署目标与已核对的本机安装不一致")
     backup = BACKUPS / "previous"
+    tunnel = tunnel_active()
     if args.action == "rollback":
-        restore(backup, args.user, data, args.runner_config)
+        restore(backup, args.user, data, args.runner_config, tunnel)
         return
     candidate = args.candidate_dir.resolve()
     identity = build_info(candidate)
@@ -281,20 +323,24 @@ def main():
         raise RuntimeError("仍有活动任务，拒绝切换")
     expected_client = tomllib.loads(args.runner_config.read_text())["client_id"]
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
-    if backup.exists() and not (backup / MARKER).is_file():
+    if backup.exists() and not recognized_backup(backup):
         raise RuntimeError("已有未知备份目录，拒绝删除")
     next_backup = BACKUPS / "previous.next"
     if next_backup.exists():
         raise RuntimeError("有未完成的备份事务，需要先核对")
     backup_ready = False
     try:
-        services(args.user, "stop")
+        services(args.user, "stop", tunnel)
         next_backup.mkdir(mode=0o700)
         (next_backup / MARKER).touch(mode=0o600)
         private_copy(INSTALLED, next_backup / "bin")
         private_copy(data, next_backup / "data")
         private_copy(SERVER_ENV, next_backup / "webcodex.env")
         private_copy(args.runner_config.parent, next_backup / "runner")
+        if backup.exists() and not (backup / MARKER).is_file():
+            preserve_legacy_files(backup, next_backup / "legacy-configuration")
+        elif (backup / "legacy-configuration").is_dir():
+            private_copy(backup / "legacy-configuration", next_backup / "legacy-configuration")
         manifest = {"previous": previous, "candidate": identity,
                     "previous_hashes": {name: hash_file(INSTALLED / name) for name in NAMES},
                     "candidate_hashes": {name: hash_file(candidate / name) for name in NAMES}}
@@ -310,13 +356,13 @@ def main():
         configure(values, args.runner_config, workspace)
         for name in NAMES:
             replace_binary(candidate / name, INSTALLED / name)
-        services(args.user, "start")
+        services(args.user, "start", tunnel)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             try:
                 after = status(values)
                 if healthy_candidate(after, args.expected_commit, expected_client):
-                    for unit in ("webcodex.service", "webcodex-openai-tunnel.service"):
+                    for unit in (("webcodex.service", "webcodex-openai-tunnel.service") if tunnel else ("webcodex.service",)):
                         systemd(args.user, "is-active", unit)
                     systemd(args.user, "is-active", "webcodex-runner.service", runner=True)
                     print("源码切换成功；Server 和 Runner 在线，上一版仅保留一份", flush=True)
@@ -327,9 +373,9 @@ def main():
         raise RuntimeError("切换后运行状态未在期限内恢复")
     except BaseException:
         if backup_ready:
-            restore(backup, args.user, data, args.runner_config)
+            restore(backup, args.user, data, args.runner_config, tunnel)
         else:
-            services(args.user, "start")
+            services(args.user, "start", tunnel)
         raise
 
 

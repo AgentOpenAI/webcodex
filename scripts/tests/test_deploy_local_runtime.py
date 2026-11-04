@@ -13,6 +13,31 @@ spec.loader.exec_module(deploy)
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_legacy_backup_requires_its_manifest_and_complete_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backup = Path(directory)
+            (backup / "manifest.json").write_text(json.dumps({"kind": "previous-local-runtime-and-configuration", "db": "SQLite backup API", "source_commit": "a" * 40}))
+            self.assertFalse(deploy.recognized_backup(backup))
+            for folder in ("binaries", "server-state", "etc-webcodex", "runner-config", "units"):
+                (backup / folder).mkdir()
+            for name in deploy.NAMES:
+                (backup / "binaries" / name).touch()
+            (backup / "server-state" / "webcodex.db").touch()
+            (backup / "etc-webcodex" / "webcodex.env").touch()
+            self.assertTrue(deploy.recognized_backup(backup))
+            (backup / "Caddyfile.before").write_text("legacy")
+            (backup / "runner-config" / ".device-id").write_text("device")
+            preserved = backup.parent / (backup.name + "-preserved")
+            try:
+                deploy.preserve_legacy_files(backup, preserved)
+                self.assertEqual((preserved / "Caddyfile.before").read_text(), "legacy")
+                self.assertEqual((preserved / "runner-config" / ".device-id").read_text(), "device")
+                self.assertFalse((preserved / "server-state" / "webcodex.db").exists())
+                self.assertFalse((preserved / "binaries" / "webcodex").exists())
+            finally:
+                import shutil
+                shutil.rmtree(preserved)
+
     def execute(self, fail_migration=False, fail_backup=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -44,7 +69,7 @@ class DeploymentTests(unittest.TestCase):
             with patch.multiple(deploy, SERVER_ENV=env, DATA=data, INSTALLED=binaries, BACKUPS=backups), \
                  patch("sys.argv", argv), patch.object(deploy.os,"geteuid",return_value=0), \
                  patch.object(deploy,"build_info",side_effect=lambda p: new if p==candidate else old), \
-                 patch.object(deploy,"services") as services, patch.object(deploy,"systemd"), \
+                 patch.object(deploy,"services") as services, patch.object(deploy,"systemd"), patch.object(deploy,"tunnel_active",return_value=False), \
                  patch.object(deploy,"configure"), patch.object(deploy,"migrate",side_effect=migration), \
                  patch.object(deploy,"private_copy",side_effect=copying), \
                  patch.object(deploy,"status",return_value={"jobs":{"active_count":0},"build":{"git_commit":"a"*12},"runners":{"clients":[{"client_id":"unchanged","status":"online","build":{"git_commit":"a"*12,"git_dirty":False}}]}}):
@@ -63,6 +88,17 @@ class DeploymentTests(unittest.TestCase):
                     self.assertEqual((previous/"bin"/"webcodex-server").read_bytes(),b"old")
                     self.assertIn("candidate_hashes",json.loads((previous/"manifest.json").read_text()))
                 self.assertTrue(services.called)
+                self.assertTrue(all(call.args[2] is False for call in services.call_args_list))
+
+    def test_services_only_touch_tunnel_when_previously_active(self):
+        with patch.object(deploy, "systemd") as systemd:
+            deploy.services("ubuntu", "stop", False)
+            deploy.services("ubuntu", "start", False)
+            self.assertFalse(any("webcodex-openai-tunnel.service" in call.args for call in systemd.call_args_list))
+            systemd.reset_mock()
+            deploy.services("ubuntu", "stop", True)
+            deploy.services("ubuntu", "start", True)
+            self.assertEqual(sum("webcodex-openai-tunnel.service" in call.args for call in systemd.call_args_list), 2)
 
     def test_one_previous_backup_replaces_only_the_older_backup(self):
         self.execute()

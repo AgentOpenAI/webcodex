@@ -1,5 +1,5 @@
-//! Render already-bounded canonical observations without escaping source text.
-//! Only known presentation redundancy is removed. Unknown fields, failures,
+//! Render the Runtime's model-facing projection without escaping source text.
+//! Fields represented in text need not be repeated. Unknown fields, failures,
 //! revision fences, incomplete coverage and exact recovery calls survive.
 mod compact;
 
@@ -35,7 +35,8 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
         );
     }
     if let Some(fields) = output.as_object_mut() {
-        fields.remove("peer_awareness");
+        // Collaboration hints are already bounded and deduplicated by their
+        // owning Runtime. Keep them visible on text surfaces as on Adaptive.
         // Native LSP failures already name the exact code and message in the
         // error header. Keep the code and all state/recovery fields.
         if !success
@@ -71,7 +72,7 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
         "list_projects" if success => compact::inventory(&mut text, output, "projects"),
         "list_document_symbols" if success => compact::symbols(&mut text, output),
         "list_workspace_symbols" if success => compact::workspace_symbols(&mut text, output),
-        "run_job" if success => compact::job_started(&mut text, output),
+        "run_job" if success => compact::execution(&mut text, output),
         "observe_jobs" | "wait_for_job_readiness" => compact::jobs(&mut text, output),
         "run_shell" | "run_process" | "run_script" | "run_detached_process" => {
             compact::execution(&mut text, output)
@@ -104,17 +105,31 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
             // Session identity, workspace, blockers, permission and all receipts.
             if let Some(fields) = output.as_object_mut() {
                 fields.remove("workflow");
-                if let Some(context) = fields.remove("context_projection") {
-                    let instructions = context["materials"].as_array().and_then(|materials| {
-                        materials
+                if let Some(mut context) = fields.remove("context_projection") {
+                    if let Some(materials) =
+                        context.get_mut("materials").and_then(Value::as_array_mut)
+                    {
+                        if let Some(index) = materials
                             .iter()
-                            .find(|material| material["key"] == "project.instructions")
-                    });
-                    if let Some(instructions) = instructions {
-                        // The explicit observation supersedes the body-free startup
-                        // summary, including incomplete-scan/unavailable evidence.
-                        fields.insert("instructions".into(), instructions.clone());
-                    } else {
+                            .position(|material| material["key"] == "project.instructions")
+                        {
+                            // Supersede the body-free startup summary, including
+                            // incomplete/unavailable evidence, without dropping
+                            // other requested chapters or truncation receipts.
+                            fields.insert("instructions".into(), materials.remove(index));
+                        }
+                    }
+                    let empty_projection = context
+                        .get("materials")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                        && matches!(context.get("truncated"), None | Some(Value::Bool(false)))
+                        && context.as_object().is_some_and(|fields| {
+                            fields
+                                .keys()
+                                .all(|key| matches!(key.as_str(), "materials" | "truncated"))
+                        });
+                    if !empty_projection {
                         fields.insert("context_projection".into(), context);
                     }
                 }
@@ -231,7 +246,6 @@ fn ordinary_read_failure(item: &Value) -> bool {
 }
 
 fn render_reads(text: &mut String, mut output: Value) {
-    let has_followup = output.get("suggested_call").is_some();
     let Some(items) = output.get_mut("items").and_then(Value::as_array_mut) else {
         render_fields(text, &output);
         return;
@@ -290,14 +304,6 @@ fn render_reads(text: &mut String, mut output: Value) {
                     "format",
                 ] {
                     fields.remove(key);
-                }
-                if fields.get("truncated").is_none_or(|v| v == false) && !has_followup {
-                    for key in ["limit", "returned_lines", "has_more", "next_start_line"] {
-                        fields.remove(key);
-                    }
-                }
-                if fields.get("truncated") == Some(&json!(false)) {
-                    fields.remove("truncated");
                 }
             }
             render_fields(text, read);

@@ -62,8 +62,9 @@ sudo python3 scripts/deploy_local_runtime.py preflight \
 
 旧版低于 0.4.6 时，必须提供经官方校验值验证的 ARM64 0.4.6 二进制过渡版本。
 预检用 SQLite backup API 获取一致的副本，依次启动 0.4.6 和候选 Server，检查数据库，
-不停止当前服务。`apply` 重做预检，确认无活动任务后停止 Tunnel、Runner、Server 和
-socket，备份当前安装，再对实际数据执行相同过渡并切换程序。
+不停止当前服务。`apply` 重做预检，确认无活动任务后停止 Runner、Server 和
+socket，以及原本运行的 Tunnel；备份当前安装，再对实际数据执行相同过渡并切换程序。
+部署保留 Tunnel 原有运行状态及附件信任配置，并登记现有浏览器管理器。
 
 ```bash
 sudo python3 scripts/deploy_local_runtime.py apply \

@@ -34,7 +34,7 @@ tool schema and present images again to use v5. The server never infers a galler
 from prior requests or a ClientWindow.
 
 Chat attachments retain the canonical `import_host_files` path. The independent
-loopback OpenAI Tunnel explicitly opts in with
+loopback OpenAI Tunnel requires an explicit opt-in with
 `WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`; authorization, path,
 HTTPS, size and provenance checks remain. The existing `managed-browser-mcp`
 is registered as a Runner `[mcp]` provider and retains its own profile/lock data.
@@ -58,8 +58,9 @@ uses SQLite backup and a temporary data copy, boots the verified official ARM64
 0.4.6 bridge for older installations, then boots the candidate and checks database
 integrity. Production remains running. `apply` repeats preflight, refuses active
 Jobs, stops existing services/socket, snapshots the current installation, repeats
-the verified data transition and switches the three binaries. It enables the
-explicit attachment trust option and registers the existing browser manager.
+the verified data transition and switches the three binaries. It preserves the
+attachment trust configuration and the Tunnel's prior running state, and registers
+the existing browser manager.
 
 Only `/var/backups/webcodex/previous` is retained. A complete new snapshot replaces
 the older rollback point. `previous.next` means an incomplete transaction and

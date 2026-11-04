@@ -119,9 +119,9 @@ pub enum ToolCall {
         /// and its Session. A source Session is never retargeted to the new Project. The legacy client_id +
         /// path worktree form may re-observe an already registered managed Project on exact resume. Failure
         /// never guesses or creates a replacement Session. Supplying session_id does not prove this
-        /// model context still retains project instructions, workflow guidance, or extension metadata. On
-        /// MCP, a fresh model context should request missing static guidance through `_wc.context`. This
-        /// business input is distinct from recorder provenance supplied through `_wc.record`.
+        /// model context still retains project instructions, workflow guidance, or extension metadata.
+        /// Obtain missing context through this surface's advertised route. This business input is
+        /// distinct from invocation recorder provenance and does not select a recorder.
         #[schemars(regex(
             pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
         ))]
@@ -959,6 +959,29 @@ pub enum ToolCall {
         /// followed by observation for authoritative terminal state.
         #[schemars(regex(pattern = "^wc_agent_run_[A-Za-z0-9_.-]+$"))]
         run_id: String,
+    },
+    #[serde(rename = "diagnose_coding_agent")]
+    CodingAgentDiagnose {
+        /// Exact registered Project id. It selects the authorized Project whose configured Runner
+        /// performs the diagnostic; the Runner re-verifies that this exact Project identity and
+        /// root are still admitted before answering.
+        #[schemars(length(min = 1))]
+        project: String,
+        /// Logical Runner-advertised ACP provider id, for example codex. Executable, argv,
+        /// environment, credentials, and provider instance ids are Runner-owned and cannot be
+        /// supplied here. Choose providers only from the exact Runner inventory.
+        #[schemars(length(min = 1, max = 64))]
+        provider_id: String,
+        /// Authorize one bounded ephemeral live ACP probe: the Runner launches the configured
+        /// provider exactly like a Coding Run start, performs only `initialize` then
+        /// `session/new`, and always terminates the whole process tree. It never sends
+        /// `session/prompt`, runs provider tools, or writes configuration. This launch authority
+        /// is never implied by the presence-only observation authority of this tool: it requires
+        /// the same authority as start_coding_agent, and provider-side initialization effects
+        /// (for example an external login prompt) are possible. The result reports the bounded
+        /// phase where the probe stopped.
+        #[serde(default)]
+        include_live_acp: bool,
     },
 
     /// Execute bounded script content transported as typed data and written to

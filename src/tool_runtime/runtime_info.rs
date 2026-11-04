@@ -191,7 +191,7 @@ impl RuntimeInfo {
     /// production startup, plus the public URL and QUIC runtime configuration.
     #[cfg(test)]
     pub fn from_env() -> Self {
-        let config = crate::config::Config::from_env();
+        let config = crate::config::Config::from_env().unwrap();
         Self::from_config_with_quic_config(&config, &crate::config::QuicServerConfig::from_env())
     }
 
@@ -253,7 +253,6 @@ impl ToolRuntime {
             "mcp_host": {
                 "profile": self.deployment_mcp_host_policy.profile.as_str(),
                 "host_budget_secs": self.deployment_mcp_host_policy.host_budget_secs,
-                "initial_job_handoff_secs": self.deployment_mcp_host_policy.initial_job_handoff_secs,
                 "max_sync_wait_secs": self.deployment_mcp_host_policy.max_sync_wait_secs,
                 "continuation_wait_secs": self.deployment_mcp_host_policy.continuation_wait_secs,
             },

@@ -80,3 +80,4 @@ __pycache__/
 
 # Runtime browser screenshots may contain private authenticated page contents.
 /artifacts/managed-browser/
+/artifacts/window-board/
