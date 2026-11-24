@@ -320,10 +320,61 @@ pub(crate) fn open_private(path: &Path, create_new: bool) -> SetupResultValue<Fi
 
 pub(crate) fn read_private(path: &Path) -> SetupResultValue<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
-    if !metadata.is_file() || metadata.is_symlink() || metadata.len() > MAX_STATE_BYTES {
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_STATE_BYTES {
         return Err(SetupDiagnostic::io());
     }
     let mut file = open_existing_private(path, false)?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SetupDiagnostic::io())?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(SetupDiagnostic::io());
+    }
+    Ok(bytes)
+}
+
+/// Read an existing legacy configuration or registry source during migration.
+/// Rejects symlinks, reparse points, non-regular files, oversize files, foreign
+/// owners, and world-writable files while accepting legacy 0644 project registry
+/// files and inherited Windows user-profile ACLs before tightening on copy.
+pub(crate) fn read_legacy_source(path: &Path) -> SetupResultValue<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_STATE_BYTES {
+        return Err(SetupDiagnostic::io());
+    }
+    #[cfg(windows)]
+    {
+        let expected = crate::service::current_account()
+            .map_err(crate::native::service_error)?
+            .identity;
+        if windows_path_owner(path)? != expected {
+            return Err(SetupDiagnostic::io());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path).map_err(|_| SetupDiagnostic::io())?;
+    let opened = file.metadata().map_err(|_| SetupDiagnostic::io())?;
+    if !opened.is_file() {
+        return Err(SetupDiagnostic::io());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.uid() != unsafe { libc::geteuid() }
+            || opened.mode() & 0o002 != 0
+            || opened.nlink() != 1
+        {
+            return Err(SetupDiagnostic::io());
+        }
+    }
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
         .take(MAX_STATE_BYTES + 1)
@@ -391,6 +442,11 @@ pub(crate) fn secure_windows_path(path: &Path) -> SetupResultValue<()> {
     let sid = crate::service::current_account()
         .map_err(crate::native::service_error)?
         .identity;
+    // Current-user installations may live below an administrator-owned folder
+    // with an inherited Modify ACL but no WRITE_OWNER grant. Resetting an
+    // already-correct owner along with the DACL fails with ACCESS_DENIED (5),
+    // whereas setting only the protected DACL succeeds. Never skip the DACL.
+    let owner_is_current = windows_path_owner(path)? == sid;
     let sddl: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})\0")
         .encode_utf16()
         .collect();
@@ -421,9 +477,17 @@ pub(crate) fn secure_windows_path(path: &Path) -> SetupResultValue<()> {
                 name.as_mut_ptr(),
                 1,
                 DACL_SECURITY_INFORMATION
-                    | OWNER_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                owner,
+                    | PROTECTED_DACL_SECURITY_INFORMATION
+                    | if owner_is_current {
+                        0
+                    } else {
+                        OWNER_SECURITY_INFORMATION
+                    },
+                if owner_is_current {
+                    std::ptr::null_mut()
+                } else {
+                    owner
+                },
                 std::ptr::null_mut(),
                 dacl,
                 std::ptr::null_mut(),

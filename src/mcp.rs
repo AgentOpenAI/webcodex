@@ -1,5 +1,7 @@
 mod app_registry;
 mod cli;
+#[cfg(test)]
+pub(crate) use cli::parse_call_line_for_test;
 mod discovery;
 mod execution_control;
 mod http_metadata;
@@ -761,6 +763,11 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 return;
             }
         };
+    let text_json_compat = request_policy::text_json_compat(
+        req.headers(),
+        surface,
+        runtime.runtime_info.mcp_text_json_compat_enabled,
+    );
     let policy = policy_selection.effective;
     // Equal explicit profiles still have request-header provenance. Clone only
     // the lightweight view when policy or its diagnostic source differs; shared
@@ -978,6 +985,7 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                     Some(&mut tool_correlation),
                     surface,
                     default_project.as_deref(),
+                    text_json_compat,
                 )),
             ),
         ),
@@ -1136,6 +1144,12 @@ pub async fn mcp_post(req: &mut Request, depot: &mut Depot, res: &mut Response) 
                 .and_then(|r| r.get("structuredContent"))
                 .and_then(|s| s.get("success").or_else(|| s.get("ok")))
                 .and_then(|v| v.as_bool());
+            if tool_name.is_some()
+                && tool_success == Some(true)
+                && body["result"]["isError"] != true
+            {
+                crate::cloudflare_ingress::observe_successful_tool_call(depot);
+            }
             let audit_success = tool_success.unwrap_or(true);
             let mut audit_event = build_audit_event(
                 audit_success,
@@ -1387,6 +1401,7 @@ async fn handle_mcp_request_with_lifecycle(
         correlation_out,
         request_policy::McpSurface::Adaptive,
         None,
+        runtime.runtime_info.mcp_text_json_compat_enabled,
     )
     .await
 }
@@ -1405,6 +1420,7 @@ async fn handle_mcp_request_for_surface(
     correlation_out: Option<&mut crate::tool_runtime::ToolCallCorrelation>,
     surface: request_policy::McpSurface,
     default_project: Option<&str>,
+    text_json_compat: bool,
 ) -> McpOutcome {
     let server_mcp_apps_enabled =
         server_mcp_apps_enabled && surface != request_policy::McpSurface::Cli;
@@ -1571,6 +1587,7 @@ async fn handle_mcp_request_for_surface(
                 correlation_out,
                 surface,
                 default_project,
+                text_json_compat,
             )
             .await;
         }
@@ -1678,6 +1695,7 @@ pub(crate) async fn cli_call_with_model_for_test(
         None,
         request_policy::McpSurface::Cli,
         None,
+        runtime.runtime_info.mcp_text_json_compat_enabled,
     )
     .await;
     let McpOutcome::Ok(mut body) = outcome else {

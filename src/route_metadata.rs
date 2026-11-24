@@ -75,6 +75,7 @@ pub(crate) enum AuditClass {
 pub(crate) enum RouteId {
     WellKnownProtectedResource,
     WellKnownAuthorizationServer,
+    OAuthRegister,
     OAuthToken,
     OAuthRevoke,
     OAuthAuthorize,
@@ -127,6 +128,7 @@ pub(crate) enum RouteId {
     AdminProjectsEnable,
     AdminProjectsDisable,
     AdminProjectsUnregister,
+    AdminProjectsUpdateAllowPatch,
     ToolsList,
     ToolsCall,
 
@@ -537,6 +539,7 @@ mod tests {
                         | RouteId::OAuthAuthorize
                         | RouteId::OAuthAuthorizeLogin
                         | RouteId::OAuthAuthorizeConsent
+                        | RouteId::OAuthRegister
                         | RouteId::OAuthToken
                         | RouteId::OAuthRevoke
                 ) {
