@@ -80,7 +80,9 @@ ChatGPT 在不同工作目录之间切换时，不需要先停止 Runtime 或 Op
 
 打开**连接 → 连接 ChatGPT**，填写 OpenAI Tunnel ID 和 API key 后点击**保存**。专用表单已选定连接提供方与本机 Server 归属；可选名称及自动启动放在**高级**中。高级**添加连接**编辑器仍保留自定义设置。若保存后提示**重启 Server**，明确点击该操作应用配置，再等待连接就绪。保存凭据不代表 Tunnel 或 ChatGPT 已连通。
 
-在 ChatGPT 中使用同一个 Tunnel ID 添加或连接 WebCodex，认证方式选择无。API key 保留在桌面版中。具体网页创建步骤见[安装指南](desktop-install.zh-CN.md)。**使用 ChatGPT**会为确切的本机 Runner 提供只读 Runtime 状态检查提示，即使尚无项目也能验证；已有确切项目时提供文件读取提示。用户手动确认与实际观测到的工具调用分别显示。
+在 ChatGPT 中使用同一个 Tunnel ID 添加或连接 WebCodex，认证方式选择无。API key 保留在桌面版中。具体网页创建步骤见[安装指南](desktop-install.zh-CN.md)。**使用 ChatGPT** 会请 ChatGPT 使用本机 Runner 的确切 `client_id` 调用 `get_runtime_status`。调用后返回指南，即可看到 Server 上次成功处理匹配检查的时间，无需选择默认项目。如果有默认项目，指南还会请 ChatGPT 读取文件，并单独显示项目活动。
+
+默认的 Full 本机部署会显示“本机 Server 上次成功处理的 ChatGPT Runtime 检查”。常规 OpenAI Tunnel 使用受保护的 Server bootstrap 凭据转发请求。Desktop 核对已保存的本机环回 Server 绑定，以及你当前对目标 Runner 的访问权限。这个时间适用于该 Server 上的各个 Tunnel，不标记具体用户或 Tunnel 配置。通过个人凭据或受管用户 OAuth 发起的检查单独标记为“通过此账户”。指南显示两个授权范围内较新的一次。升级旧版 Tunnel 或 Server 后，请重新执行一次只读检查，以记录所需的来源和目标。[按账户授权的连接方式](MCP.zh-CN.md#oauth2)
 
 ## 连接 Gemini 网页版
 
@@ -97,7 +99,7 @@ ChatGPT 在不同工作目录之间切换时，不需要先停止 Runtime 或 Op
 | 所有者或 Runner 不可用 | 打开 Runtime 设置，检查本机 Server 和同一用户的 Runner。若提示缺少 `cloudflared`，点击**连接 Gemini**可自动下载校验版本，离线环境也可手动安装 2025.4.0 或更高版本后再启动连接。 |
 | 暂时无法读取 Gemini 登录所需的信息 | 保持连接运行，WebCodex 会自动重新检查公网登录元数据。 |
 | 地址尚未出现或固定地址无法连接 | 等待启动及公网验证完成。Named 请核对 Cloudflare 主机名路由和本机转发目标，修正后重新连接。复制失败时，可手动选中卡片中的地址复制。 |
-| 看不到 Custom apps | Google 目前要求用户位于美国、年满 18 岁、使用个人账号、选择英语并开启 Gemini 历史记录。工作或学校账号暂不支持此入口。可用性以当前账号和 Google 帮助为准。 |
+| 看不到 Custom apps | 根据 [Google 官方文档](https://support.google.com/gemini/answer/17209137)，Gemini 自定义应用目前要求用户位于美国、年满 18 岁、使用个人 Google 账号及英语，并开启 Gemini 历史记录。有用户反馈，在其他地区、使用非英语界面也能使用此功能。实际可用性请以当前账号显示的功能为准。 |
 | 首次登录被取消，或尚未观察到授权 | 在 Gemini 重新打开应用完成授权，再查询一次 Runtime 状态。调试时可使用 Developer Mode 的 Event Log。[Google 调试指南](https://developers.google.com/connected-apps/mcp/dev-mode/usage) |
 | 关闭窗口或重新启动 | 持久化服务独立运行。重新打开 Desktop 会读取当前连接状态。Quick 停止重建后请复制新地址，在 Gemini 重新添加并授权。Named 保持同一配置、所有者及固定地址时会保留有效授权。 |
 
@@ -111,7 +113,7 @@ ChatGPT 在不同工作目录之间切换时，不需要先停止 Runtime 或 Op
 
 保存和重新连接是两个结果。替换失败时明确提示 **配置已保存，但 Tunnel 尚未恢复**：应重试连接，无需重复输入已保存密钥。旧进程清理未确认时保留所有权及重试能力，不会虚报已停止。Quick Share 仍是独立的临时连接，新凭据在其下次启动时使用。
 
-观察到真实项目调用，只能验证曾经使用过，不能证明宿主此刻在线。尚未观察到调用或无法观测时显示“未验证”，不据此断言 ChatGPT 已断开。
+指南显示上次匹配的 Runner 检查时间，并单独显示项目中的实际工作活动。两者都只说明过去的使用情况。历史为空或无法读取时，连接保持“未验证”，宿主当前是否在线仍未知。
 
 | 看到的情况 | 下一步 |
 | --- | --- |

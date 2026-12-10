@@ -225,16 +225,17 @@ impl AppState {
                     ))
                 }
             };
+            let store = store()?;
             if matches!(action, ServiceOperation::Start | ServiceOperation::Restart) {
                 core.preflight_providers()?;
                 if component == Component::Runner {
-                    core.reconcile_saved_providers().await?;
+                    core.reconcile_saved_providers(&store).await?;
                 }
             }
             NativeEnvironment::new()
                 .map_err(desktop_error)?
                 .control_service_for_environment(
-                    &store()?,
+                    &store,
                     Some(&request.environment_id),
                     component,
                     action,
@@ -378,12 +379,12 @@ pub(super) fn adopt_saved_environment(config: &mut StoredDesktopConfig) {
                 .find(|entry| entry.path == *path)
                 .map(|entry| format!("agent:{client}:{}", entry.id))
         });
-        ProjectSelection {
-            path: path.to_string_lossy().into_owned(),
-            allowed_root: path.to_string_lossy().into_owned(),
-            is_git_repository: path.join(".git").exists(),
-            runtime_project_id,
+        let mut selected = saved_project_selection(path, config.project.as_ref());
+        if webcodex_runner_config::paths::project_path_probe_allowed(path, None) {
+            selected.is_git_repository = path.join(".git").exists();
         }
+        selected.runtime_project_id = runtime_project_id;
+        selected
     });
     config.persistent_environment = Some(record.environment_id);
     config.topology = Some(RuntimeTopology {
@@ -509,9 +510,26 @@ pub(super) fn legacy_inventory_projects(
     Ok(projects)
 }
 
+fn saved_project_selection(path: &Path, previous: Option<&ProjectSelection>) -> ProjectSelection {
+    let spelling = path.to_string_lossy().into_owned();
+    ProjectSelection {
+        path: spelling.clone(),
+        allowed_root: spelling,
+        is_git_repository: previous.is_some_and(|project| {
+            webcodex_runner_config::paths::paths_equal(Path::new(&project.path), path)
+                && project.is_git_repository
+        }),
+        runtime_project_id: None,
+    }
+}
+
 fn same_desktop_path(left: &Path, right: &Path) -> bool {
+    use webcodex_runner_config::paths::project_path_probe_allowed;
     if left == right {
         return true;
+    }
+    if !project_path_probe_allowed(left, None) || !project_path_probe_allowed(right, None) {
+        return false;
     }
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(a), Ok(b)) => a == b,
@@ -581,7 +599,7 @@ impl AppState {
         let mut slot = self.core.lock().await;
         let core = slot
             .as_mut()
-            .ok_or_else(|| crate::runtime_selection::error("desktop_operation_busy"))?;
+            .ok_or_else(|| self.operations.missing_core_error())?;
         if core.configuration_issue.is_some()
             || persisted_environment(&core.config)
             || !core.config.topology.as_ref().is_some_and(|t| {
@@ -976,7 +994,7 @@ impl DesktopCore {
                     "Use the explicit local service controls in Settings.",
                 ));
             }
-            self.reconcile_saved_providers().await?;
+            self.reconcile_saved_providers(&store).await?;
             let result = if request.local_runner() && saved.runner_client_id.is_none() {
                 setup
                     .enable_runner(
@@ -1039,8 +1057,8 @@ impl DesktopCore {
     ) -> DesktopResult<DesktopStateSnapshot> {
         cancellation.check()?;
         self.preflight_providers()?;
-        self.reconcile_saved_providers().await?;
         let store = store()?;
+        self.reconcile_saved_providers(&store).await?;
         let mut setup = EnvironmentSetup::new(NativeEnvironment::new().map_err(desktop_error)?);
         let result = setup
             .resume_if_current(
@@ -1350,11 +1368,16 @@ impl DesktopCore {
     ) -> DesktopResult<DesktopStateSnapshot> {
         cancellation.check()?;
         self.preflight_providers()?;
-        self.reconcile_saved_providers().await?;
         let store = store()?;
+        self.reconcile_saved_providers(&store).await?;
         let native = NativeEnvironment::new().map_err(desktop_error)?;
         native
-            .control_service(&store, Component::Runner, ServiceOperation::Restart)
+            .control_service_for_environment(
+                &store,
+                self.config.persistent_environment.as_deref(),
+                Component::Runner,
+                ServiceOperation::Restart,
+            )
             .await
             .map_err(desktop_error)?;
         self.mcp_applied_revision = Some(self.mcp_providers.revision());
@@ -1374,7 +1397,7 @@ impl DesktopCore {
         self.get_state().await
     }
 
-    async fn apply_environment_record(
+    pub(super) async fn apply_environment_record(
         &mut self,
         store: &EnvironmentStore,
         record: &EnvironmentRecord,
@@ -1407,10 +1430,14 @@ impl DesktopCore {
                     .cloned()
             });
         let project = if let Some(path) = selected.as_ref() {
-            let mut project = self
-                .adapter
-                .inspect_project(&path.to_string_lossy())
-                .await?;
+            let mut project =
+                if webcodex_runner_config::paths::project_path_probe_allowed(path, None) {
+                    self.adapter
+                        .inspect_project(&path.to_string_lossy())
+                        .await?
+                } else {
+                    saved_project_selection(path, self.config.project.as_ref())
+                };
             if let (Some(client), Some(entry)) = (
                 record.runner_client_id.as_deref(),
                 record

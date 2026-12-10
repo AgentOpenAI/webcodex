@@ -506,7 +506,8 @@ pub(crate) async fn verify_prepared_installation_for(
         }
     }
     for spec in &journal.all_services {
-        let status = ServiceManager::inspect(spec).map_err(crate::native::service_error)?;
+        let status =
+            ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
         if status.ownership != Ownership::Owned || status.running != Some(false) {
             return Err(error(
                 "upgrade_service_running",
@@ -1507,13 +1508,8 @@ impl NativeEnvironment {
             if let Some(client_id) = &record.runner_client_id {
                 let token = read_secret(&store.root().join("webcodex-user-token"))?;
                 Some(
-                    self.post(
-                        &record.request.server_url,
-                        "/api/runtime-console/runner",
-                        Some(token.expose()),
-                        json!({"client_id":client_id,"project_limit":1}),
-                    )
-                    .await?,
+                    self.observe_runner(record, token.expose(), client_id, 1)
+                        .await?,
                 )
             } else {
                 None
@@ -1574,7 +1570,8 @@ impl NativeEnvironment {
         )?;
         let mut diagnostics = Vec::new();
         for spec in configured_specs(store, &record)? {
-            let status = ServiceManager::inspect(&spec).map_err(crate::native::service_error)?;
+            let status =
+                ServiceManager::inspect_for_control(&spec).map_err(crate::native::service_error)?;
             if status.ownership != Ownership::Owned || status.running.is_none() {
                 diagnostics.push(error(
                     "upgrade_owner_unknown",
@@ -1785,7 +1782,7 @@ impl NativeEnvironment {
             let mut running = Vec::new();
             let all_services = configured_specs(store, &record)?;
             for spec in &all_services {
-                if ServiceManager::inspect(spec)
+                if ServiceManager::inspect_for_control(spec)
                     .map_err(crate::native::service_error)?
                     .running
                     == Some(true)
@@ -1903,7 +1900,7 @@ impl NativeEnvironment {
             // A retry verifies the same fence before touching any still-running
             // owner. A stopped local Server already has no admission path.
             let local_stopped = journal.record.request.local_server()
-                && ServiceManager::inspect(&service_spec(
+                && ServiceManager::inspect_for_control(&service_spec(
                     store,
                     &journal.record,
                     Component::Server,
@@ -2362,7 +2359,8 @@ impl NativeEnvironment {
         journal: &UpgradeJournal,
     ) -> SetupResultValue<()> {
         for spec in &journal.services {
-            let status = ServiceManager::inspect(spec).map_err(crate::native::service_error)?;
+            let status =
+                ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
             if status.ownership != Ownership::Owned || status.running != Some(true) {
                 return Err(error(
                     "upgrade_runtime_not_ready",
@@ -2400,12 +2398,7 @@ impl NativeEnvironment {
                 })?;
                 let user_token = read_secret(&store.root().join("webcodex-user-token"))?;
                 let runner = self
-                    .post(
-                        &journal.record.request.server_url,
-                        "/api/runtime-console/runner",
-                        Some(user_token.expose()),
-                        json!({"client_id":client_id,"project_limit":200}),
-                    )
+                    .observe_runner(&journal.record, user_token.expose(), client_id, 200)
                     .await?;
                 if runner.get("connected").and_then(Value::as_bool) != Some(true) {
                     return Err(error(
@@ -2459,7 +2452,8 @@ fn configured_specs(
 fn verify_stopped(_store: &EnvironmentStore, journal: &UpgradeJournal) -> SetupResultValue<()> {
     verify_service_inventory(journal)?;
     for spec in &journal.all_services {
-        let status = ServiceManager::inspect(spec).map_err(crate::native::service_error)?;
+        let status =
+            ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
         if status.ownership != Ownership::Owned || status.running != Some(false) {
             return Err(error("upgrade_owner_unknown", "A previous runtime may still be running; no data snapshot or second process is allowed"));
         }
@@ -2615,7 +2609,8 @@ pub(crate) fn restore_programs_from_journal(
     }
     verify_service_inventory(&journal)?;
     for spec in &journal.all_services {
-        let status = ServiceManager::inspect(spec).map_err(crate::native::service_error)?;
+        let status =
+            ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
         if status.ownership != Ownership::Owned || status.running != Some(false) {
             return Err(error(
                 "upgrade_restore_authorization",

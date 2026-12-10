@@ -24,7 +24,7 @@ pub struct DesktopCore {
 impl DesktopCore {
     fn new(data_dir: PathBuf, resource_dir: PathBuf) -> DesktopResult<Self> {
         let activity = ActivityLog::with_lifecycle(&data_dir);
-        let config_path = data_dir.join("desktop-state.json");
+        let config_path = data_dir.join(DESKTOP_STATE_FILE);
         // Keep Diagnostics usable if migration fails; admission below prevents
         // replacing the operator's files with a default configuration.
         let (mut config, configuration_issue) = match load_config(&config_path, &activity) {
@@ -302,11 +302,15 @@ impl DesktopCore {
     }
 
     fn publish_snapshot(&mut self) -> DesktopStateSnapshot {
+        self.project_connections();
+        self.publish_projected_snapshot()
+    }
+
+    fn publish_projected_snapshot(&mut self) -> DesktopStateSnapshot {
         self.snapshot.mcp_providers = self.mcp_providers.snapshot(self.mcp_applied_revision);
         self.snapshot.coding_agents = self
             .coding_agents
             .snapshot(self.coding_agents_applied_revision);
-        self.project_connections();
         self.snapshot.current_operation = None;
         self.snapshot.state_generation = self.snapshot.state_generation.saturating_add(1);
         self.snapshot.activity_sequence = self.activity.latest_sequence();
@@ -1289,7 +1293,11 @@ impl DesktopCore {
         cancellation: &CancellationContext,
     ) -> DesktopResult<Option<MachineEventReceiver>> {
         cancellation.check()?;
-        let mut supervisor = self.supervisor.lock().await;
+        let mut supervisor = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancelled_error()),
+            supervisor = self.supervisor.lock() => supervisor,
+        };
         cancellation.check()?;
         supervisor.spawn_owned(kind, command, machine_stdout).await
     }
