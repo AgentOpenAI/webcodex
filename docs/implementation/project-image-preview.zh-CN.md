@@ -78,6 +78,12 @@ sudo python3 scripts/deploy_local_runtime.py apply \
 迁移或切换失败时自动恢复本次替换前的程序、配置和数据。服务定义、开机启动和用户
 linger 保留；不另外创建保活程序。完成后还须验收真实 MCP、图片卡片、附件和浏览器。
 
+预检核对 systemd PID 与已安装程序后读取实际 Server 环境，保留 unit drop-in 的生效配置；
+候选服务强制使用私有 HOME、空环境文件、数据副本和回环端口。会话校验在 SQLite 已提交
+旧数据导入标记后以数据库为准，否则合并旧 JSON 清单，同时核对恢复数量和原会话身份。
+新快照还保存当前 `/etc/webcodex`、Caddy 配置及 Server/Runner 的 unit 和 drop-in。
+仅有标记文件不代表备份完整；旧 `etc-webcodex/webcodex.env` 布局仍支持恢复。
+
 ```bash
 sudo python3 scripts/deploy_local_runtime.py rollback \
   --candidate-dir "$PWD/target/dogfood" --expected-commit "$(git rev-parse HEAD)"

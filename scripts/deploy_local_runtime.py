@@ -27,6 +27,15 @@ INSTALLED = Path("/usr/local/lib/webcodex")
 BACKUPS = Path("/var/backups/webcodex")
 DATA = Path("/var/lib/webcodex")
 MARKER = ".webcodex-local-deployment"
+HOST_CONFIGURATION = {
+    "etc-webcodex": Path("/etc/webcodex"),
+    "Caddyfile": Path("/etc/caddy/Caddyfile"),
+    "webcodex.service": Path("/etc/systemd/system/webcodex.service"),
+    "webcodex.service.d": Path("/etc/systemd/system/webcodex.service.d"),
+    "webcodex.socket": Path("/etc/systemd/system/webcodex.socket"),
+    "runner.service": Path("/home/ubuntu/.config/systemd/user/webcodex-runner.service"),
+    "runner.service.d": Path("/home/ubuntu/.config/systemd/user/webcodex-runner.service.d"),
+}
 
 
 def run(argv, **kwargs):
@@ -41,6 +50,32 @@ def env_file(path):
         key, value = line.split("=", 1)
         parts = shlex.split(value)
         values[key.strip()] = parts[0] if parts else ""
+    return values
+
+
+def server_values():
+    # systemd drop-ins override EnvironmentFile; probe the effective identity,
+    # without copying secrets into argv or weakening the installed settings.
+    def main_pid():
+        value = run(["systemctl", "show", "webcodex.service", "-p", "MainPID", "--value"],
+                    capture_output=True, text=True).stdout.strip()
+        if not value.isdecimal() or int(value) == 0:
+            raise RuntimeError("现有 Server 未运行，无法核对生效配置")
+        return value
+    pid = main_pid()
+    process = Path("/proc") / pid
+    installed = (INSTALLED / "webcodex-server").stat()
+    executable = (process / "exe").stat()
+    if (installed.st_dev, installed.st_ino) != (executable.st_dev, executable.st_ino):
+        raise RuntimeError("现有 Server 进程与安装程序不一致")
+    values = env_file(SERVER_ENV)
+    for item in (process / "environ").read_bytes().split(b"\0"):
+        if b"=" in item:
+            key, value = item.split(b"=", 1)
+            if key.startswith(b"WEBCODEX_"):
+                values[os.fsdecode(key)] = os.fsdecode(value)
+    if main_pid() != pid:
+        raise RuntimeError("读取配置期间 Server 已替换，拒绝使用旧快照")
     return values
 
 
@@ -98,7 +133,11 @@ def hash_file(path):
 
 def recognized_backup(backup):
     if (backup / MARKER).is_file():
-        return True
+        return (all((backup / "bin" / name).is_file() for name in NAMES)
+                and (backup / "data" / "webcodex.db").is_file()
+                and backup_environment(backup).is_file()
+                and (backup / "runner").is_dir()
+                and (backup / "manifest.json").is_file())
     # Earlier local deployments used this manifest and directory layout.
     # Never replace an unrecognized directory, even after taking a new snapshot.
     try:
@@ -115,6 +154,11 @@ def recognized_backup(backup):
             and (backup / "etc-webcodex" / "webcodex.env").is_file()
             and (backup / "runner-config").is_dir()
             and (backup / "units").is_dir())
+
+
+def backup_environment(backup):
+    current = backup / "webcodex.env"
+    return current if current.is_file() else backup / "etc-webcodex" / "webcodex.env"
 
 
 def preserve_legacy_files(backup, destination):
@@ -158,8 +202,24 @@ def live_data_copy(source, destination):
             src.backup(dst)
 
 
+def session_inventory(data):
+    with sqlite3.connect(f"file:{data / 'webcodex.db'}?mode=ro", uri=True) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        sessions = {row[0] for row in connection.execute("SELECT session_id FROM workflow_sessions")} if "workflow_sessions" in tables else set()
+        if "workflow_session_storage" in tables:
+            imported = connection.execute("SELECT imported FROM workflow_session_storage WHERE singleton=1").fetchone()
+            if imported is None:
+                raise RuntimeError("Workflow Session 存储标记缺失")
+            if imported[0]:
+                return sessions
+    legacy = data / "sessions.json"
+    if legacy.exists():
+        sessions.update(row["session_id"] for row in json.loads(legacy.read_text()).get("sessions", []))
+    return sessions
+
+
 def probe(binary, data, values, private):
-    expected_sessions = len(json.loads((data / "sessions.json").read_text()).get("sessions", [])) if (data / "sessions.json").exists() else 0
+    expected_sessions = session_inventory(data)
     protected_tables = ("users", "api_keys", "account_credentials", "wc_projects", "wc_agent_identities",
                         "wc_conversation_messages", "wc_agent_tasks", "wc_goals", "project_memories")
     with sqlite3.connect(data / "webcodex.db") as connection:
@@ -169,10 +229,10 @@ def probe(binary, data, values, private):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    child_env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(private),
-                 "WEBCODEX_ENV_FILE": str(private / "empty.env"), "RUST_LOG": "warn"}
-    child_env.update(values)
-    child_env.update(WEBCODEX_ADDR=f"127.0.0.1:{port}", WEBCODEX_DATA=str(data))
+    child_env = dict(values)
+    child_env.update(PATH="/usr/local/bin:/usr/bin:/bin", HOME=str(private),
+                     WEBCODEX_ENV_FILE=str(private / "empty.env"), RUST_LOG="warn",
+                     WEBCODEX_ADDR=f"127.0.0.1:{port}", WEBCODEX_DATA=str(data))
     (private / "empty.env").touch(mode=0o600)
     with (private / "migration.log").open("ab") as log:
         process = subprocess.Popen([str(binary)], env=child_env, cwd=private,
@@ -192,7 +252,7 @@ def probe(binary, data, values, private):
                 raise RuntimeError("候选服务未在期限内就绪")
             observed = status(child_env)
             restored = observed.get("session_store", {}).get("restored_sessions")
-            if restored != expected_sessions:
+            if restored != len(expected_sessions):
                 raise RuntimeError("候选服务未恢复全部既有 Workflow Sessions")
             print(f"恢复既有 Workflow Sessions: {restored}", flush=True)
         finally:
@@ -206,6 +266,8 @@ def probe(binary, data, values, private):
                     raise RuntimeError("候选服务未正常关闭，拒绝部署")
         if process.returncode != 0:
             raise RuntimeError("候选服务关闭异常，拒绝部署")
+    if session_inventory(data) != expected_sessions:
+        raise RuntimeError("迁移改变既有 Workflow Session 身份，拒绝部署")
     with sqlite3.connect(data / "webcodex.db") as connection:
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("迁移后数据库完整性检查失败")
@@ -266,14 +328,14 @@ def replace_binary(source, destination):
 
 
 def restore(backup, user, data, runner_config, tunnel):
-    if not (backup / MARKER).is_file():
-        raise RuntimeError("不是本工具生成的回滚点")
+    if not (backup / MARKER).is_file() or not recognized_backup(backup):
+        raise RuntimeError("不是本工具生成的完整回滚点")
     services(user, "stop", tunnel)
     for name in NAMES:
         replace_binary(backup / "bin" / name, INSTALLED / name)
     shutil.rmtree(data)
     private_copy(backup / "data", data)
-    shutil.copy2(backup / "webcodex.env", SERVER_ENV)
+    shutil.copy2(backup_environment(backup), SERVER_ENV)
     shutil.rmtree(runner_config.parent)
     private_copy(backup / "runner", runner_config.parent)
     account = pwd.getpwnam(user)
@@ -296,7 +358,7 @@ def main():
     if os.geteuid() != 0:
         parser.error("需要通过 sudo 读取服务配置并管理现有 systemd 服务")
     os.umask(0o077)
-    values = env_file(SERVER_ENV)
+    values = env_file(SERVER_ENV) if args.action == "rollback" else server_values()
     data = Path(values["WEBCODEX_DATA"]).resolve()
     if data != DATA or args.runner_config.is_symlink():
         raise RuntimeError("部署目标与已核对的本机安装不一致")
@@ -337,6 +399,11 @@ def main():
         private_copy(data, next_backup / "data")
         private_copy(SERVER_ENV, next_backup / "webcodex.env")
         private_copy(args.runner_config.parent, next_backup / "runner")
+        # Capture the current complete configuration, superseding older unit and
+        # proxy snapshots rather than silently dropping their recovery coverage.
+        for name, path in HOST_CONFIGURATION.items():
+            if path.exists():
+                private_copy(path, next_backup / name)
         if backup.exists() and not (backup / MARKER).is_file():
             preserve_legacy_files(backup, next_backup / "legacy-configuration")
         elif (backup / "legacy-configuration").is_dir():
@@ -345,6 +412,8 @@ def main():
                     "previous_hashes": {name: hash_file(INSTALLED / name) for name in NAMES},
                     "candidate_hashes": {name: hash_file(candidate / name) for name in NAMES}}
         (next_backup / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        if not recognized_backup(next_backup):
+            raise RuntimeError("新备份不完整，保留原回滚点")
         if backup.exists():
             shutil.rmtree(backup)
         next_backup.replace(backup)

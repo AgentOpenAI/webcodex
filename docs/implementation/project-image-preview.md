@@ -62,10 +62,20 @@ the verified data transition and switches the three binaries. It preserves the
 attachment trust configuration and the Tunnel's prior running state, and registers
 the existing browser manager.
 
+Preflight reads the existing Server process environment after checking its
+systemd PID and installed executable, so unit drop-ins remain effective. The
+candidate always uses a private HOME/env file, copied data and loopback port.
+Workflow Session verification uses SQLite after its committed legacy-import
+marker, otherwise includes the legacy JSON inventory; it checks identities as
+well as the restored count.
+
 Only `/var/backups/webcodex/previous` is retained. A complete new snapshot replaces
 the older rollback point. `previous.next` means an incomplete transaction and
 requires reconciliation. Switching/migration failures restore the just-replaced
 binaries, data and configuration; service units and user linger stay unchanged.
+Snapshots also retain the current `/etc/webcodex`, Caddy configuration and
+Server/Runner units and drop-ins. A marker alone does not establish a complete
+backup; the older `etc-webcodex/webcodex.env` layout remains restorable.
 Explicit `rollback` restores the previous data snapshot too, so later service data
 is overwritten. See the [Chinese operator commands](project-image-preview.zh-CN.md).
 
