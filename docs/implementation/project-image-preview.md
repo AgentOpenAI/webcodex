@@ -79,6 +79,12 @@ backup; the older `etc-webcodex/webcodex.env` layout remains restorable.
 Explicit `rollback` restores the previous data snapshot too, so later service data
 is overwritten. See the [Chinese operator commands](project-image-preview.zh-CN.md).
 
+Routine deployments check build identity, Session integrity, service persistence
+and security boundaries such as Caddy/TLS, OAuth metadata and unauthenticated
+access denial. Real image, screenshot-lifecycle and managed-browser acceptance
+are skipped unless explicitly requested by the user. Focused unit regressions
+for code changes still follow the repository testing rules.
+
 Focused Rust tests cover ownership, unsafe paths, stale content and MIME spoofing.
 `node --test scripts/tests/managed_browser_screenshot.test.cjs` checks same-time and
 explicit-filename uniqueness, forced collisions, path boundaries and saved-file
